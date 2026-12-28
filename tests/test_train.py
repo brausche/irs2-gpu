@@ -232,7 +232,33 @@ def test_pixel_freq_is_required_and_positive():
     masks = make_masks(n_rows=2)
     with pytest.raises(TypeError):
         irs2.Train(3, 4, *masks)                     # no default: must be given
-    with pytest.raises(TypeError):
-        irs2.Train(3, 4, *masks, 20.0, 100e3)        # keyword only
     with pytest.raises(ValueError):
         irs2.Train(3, 4, *masks, pixel_freq=0)
+
+
+
+# --- progress -----------------------------------------------------------------
+
+def test_pixel_freq_positional():
+    masks = make_masks(n_rows=2)
+    train = irs2.Train(3, 4, *masks, 200e3, 15.0)   # pixel_freq, then fill_window
+    assert train.pixel_freq == 200e3 and train.gauss_fill.window == 15.0
+
+
+def test_co_add_heartbeat(setup, xp, capsys):
+    train, cube = setup
+    train.co_add(cube)
+    out = capsys.readouterr().out
+    assert out.startswith("co_add (5 frames):")
+    for step in ["line fits", "time series", "outliers", "time grid", "Gauss fill", "FFTs", "sums", "total"]:
+        assert step in out
+    assert "5 frames summed so far" in out
+    assert out.count("\n") == 1                     # one line per call
+
+
+def test_co_add_quiet(xp, rng, capsys):
+    masks = make_masks(n_rows=6)
+    train = irs2.Train(5, 4, *masks, pixel_freq=PIXEL_FREQ, verbose=False)
+    cube = xp.asarray(rng.normal(size=(5, 6, 4 * (masks[0].size // 6))).astype(np.float32))
+    train.co_add(cube)
+    assert capsys.readouterr().out == ""
