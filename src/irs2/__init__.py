@@ -13,7 +13,7 @@ CPU. The backend helpers are re-exported here for convenience.
 """
 
 from rstools import (FORCE_CPU, HAS_GPU, get_backend, get_ndimage, is_gpu_array,
-    to_cpu, to_gpu, to_timeseries, from_timeseries)
+    lowpass_cosine, to_cpu, to_gpu, to_timeseries, from_timeseries)
 
 from .time_grid import to_time_grid
 from .train import Train
@@ -25,6 +25,8 @@ __all__ = [
     "Train",
     "to_time_grid",
     # (add public functions here as they are written)
+    # Filters (from rstools)
+    "lowpass_cosine",
     # Device / Backend Utilities (from rstools)
     "FORCE_CPU",
     "HAS_GPU",

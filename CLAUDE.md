@@ -25,6 +25,14 @@ instrument constants, clocking patterns, data, or client information. Clocking
 parameters (e.g. the numbers of science and reference pixels per block) are function
 arguments, not module constants.
 
+## Installing
+
+`pyproject.toml` takes rauscher-scientific-tools directly from GitHub
+(`@ git+https://...`), so `pip install -e .` fetches it automatically. That replaces an
+editable install of rstools; when developing both, reinstall the rstools clone with
+`pip install -e . --no-deps` afterwards. Switch to plain package names (with version
+limits) when publishing to PyPI, which does not accept GitHub dependencies.
+
 ## Adding methods
 
 - Group related functions in a module, e.g. `src/irs2/weights.py`. Each module

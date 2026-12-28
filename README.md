@@ -35,16 +35,27 @@ Rauscher Scientific LLC.
 
 ## Installation
 
-This package builds on
-[rauscher-scientific-tools](https://github.com/brausche/rauscher-scientific-tools).
-Install that first, then this package:
-
 ```bash
 git clone https://github.com/brausche/rauscher-scientific-irs2.git
 cd rauscher-scientific-irs2
 pip install -e .                 # CPU only
 pip install -e ".[gpu-cuda12]"   # with GPU support, CUDA 12
 pip install -e ".[gpu-cuda13]"   # with GPU support, CUDA 13
+```
+
+This also installs
+[rauscher-scientific-tools](https://github.com/brausche/rauscher-scientific-tools),
+which it builds on, directly from GitHub.
+
+### Developing rauscher-scientific-tools at the same time
+
+Installing as above replaces an editable install of rauscher-scientific-tools with a
+copy from GitHub, so changes in your own clone would stop taking effect. Afterwards,
+reinstall your clone without touching its dependencies:
+
+```bash
+cd ../rauscher-scientific-tools
+pip install -e . --no-deps
 ```
 
 ## GPU / CPU convention
