@@ -101,8 +101,12 @@ class Train:
         self.α = None # Complex valued, Fourier domain, (n_out, n_freq)
         self.β = None # Complex valued, Fourier domain, (n_out, n_freq)
 
-        # IRS² apodizing filter
-        self.f = None # Real valued, Fourier domain, (n_freq,)
+        # IRS² apodizing filter for the interleaved reference pixels (Eqs. 13-14):
+        # one real value per frequency of the real FFT, used by solve. Default: 1 at
+        # every frequency except zero frequency, which gets zero weight. Replace it
+        # (keeping the shape) before calling solve to use a different filter.
+        self.f = np.ones(self.n_freq)
+        self.f[0] = 0.0
 
     def _allocate_sums(self, xp):
         """
@@ -219,53 +223,48 @@ class Train:
             self.RA += r[i] * a_conj                # Σ r a*  (Z, Eq. 10)
         self.n_frames += s.shape[0]
 
-    def solve(self, f=1.0):
+    def solve(self):
         """
         Compute the IRS² frequency dependent weights α and β from the sums.
 
         Uses Eqs. 13-14 of the IRS² paper, in this implementation's notation (see
-        the class docstring)::
+        the class docstring), with the apodizing filter ``self.f``::
 
             D = AA − f² RA·RA* / RR
             α = (SA − f² SR·RA / RR) / D
             β = f (SR·AA − SA·RA*) / (RR·D)
 
         Call after ``co_add`` has accumulated the training frames. Can be called
-        again, for example with a different filter, and more frames can be added
+        again, for example after changing ``self.f``, and more frames can be added
         with ``co_add`` before solving again.
-
-        Parameters
-        ----------
-        f : float or ndarray, optional
-            Real valued apodizing filter for the interleaved reference pixels,
-            either a scalar or an array of length ``n_freq`` (one value per
-            frequency of the real FFT). ``f = 1`` everywhere gives Eqs. 11-12, the
-            weights without a filter; ``f = 0`` drops the interleaved reference
-            pixels, so β = 0 and α = SA / AA. Default is 1.
 
         Returns
         -------
         α, β : ndarray
             Complex weights for the reference amplifier and the interleaved
             reference pixels, shape ``(n_out, n_freq)``, complex64, on the same
-            device as the sums. Also stored as ``self.α`` and ``self.β``; the filter
-            is stored as ``self.f``.
+            device as the sums. Also stored as ``self.α`` and ``self.β``.
 
         Raises
         ------
         RuntimeError
             If no frames have been accumulated yet.
         ValueError
-            If ``f`` is neither a scalar nor an array of length ``n_freq``.
+            If ``self.f`` does not have shape ``(n_freq,)``.
 
         Notes
         -----
-        1) The weights are solved in double precision, then stored as complex64 to
+        1) ``self.f`` is a real array with one value per frequency of the real FFT.
+           By default it is 1 everywhere except zero frequency, where it is 0.
+           ``f = 1`` gives Eqs. 11-12, the weights without a filter; where
+           ``f = 0``, the interleaved reference pixels are not used, so β = 0 and
+           α = SA / AA. It is moved to the sums' device when solving.
+        2) The weights are solved in double precision, then stored as complex64 to
            match the float32 data they will be applied to.
-        2) At frequencies with no reference-pixel power (RR = 0) or where the
+        3) At frequencies with no reference-pixel power (RR = 0) or where the
            denominator D vanishes, the system has no solution; α and β are set to 0
            there rather than to NaN or infinity.
-        3) IRS² algorithm: Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003.
+        4) IRS² algorithm: Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003.
            GPU implementation by Bernard J. Rauscher, Principal Scientist, Rauscher
            Scientific LLC, assisted by AI (Claude and Gemini).
         """
@@ -273,12 +272,11 @@ class Train:
             raise RuntimeError("No frames accumulated: call co_add before solve.")
 
         xp = rs.get_backend(self.SS)
-        f = xp.asarray(f, dtype=xp.float64)
-        if f.ndim == 0:
-            f = xp.full(self.n_freq, f, dtype=xp.float64)
-        elif f.shape != (self.n_freq,):
-            raise ValueError(f"f must be a scalar or have shape ({self.n_freq},), "
-                             f"got {f.shape}.")
+        if self.f.shape != (self.n_freq,):
+            raise ValueError(f"self.f must have shape ({self.n_freq},), "
+                             f"got {self.f.shape}.")
+        self.f = xp.asarray(self.f, dtype=xp.float64)  # on the sums' device
+        f = self.f
         f2 = f * f
 
         # Frequencies where the system can be solved
@@ -294,7 +292,6 @@ class Train:
 
         self.α = xp.where(ok, α, 0).astype(xp.complex64)
         self.β = xp.where(ok, β, 0).astype(xp.complex64)
-        self.f = f
         return self.α, self.β
 
 

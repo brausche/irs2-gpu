@@ -58,7 +58,7 @@ def test_irs2_sums_allocated(setup, xp):
         arr = getattr(train, name)
         assert irs2.get_backend(arr) is xp
         assert arr.shape == shape and arr.dtype == dtype
-    assert train.α is None and train.β is None and train.f is None
+    assert train.α is None and train.β is None      # computed by solve
 
 
 def test_irs2_sums_accumulate(setup, xp):
@@ -132,6 +132,7 @@ def train_with_sums(xp, rng, α0, β0, n_frames=200, noise=0.0):
     train.SA = xp.asarray((s * a.conj()).sum(0))
     train.RA = xp.asarray((r * a.conj()).sum(0))
     train.n_frames = n_frames
+    train.f = np.ones(n_freq)                        # no filter, unless a test sets one
     return train
 
 
@@ -151,7 +152,8 @@ def test_solve_recovers_known_weights(xp, rng):
 def test_solve_with_zero_filter_drops_reference_pixels(xp, rng):
     α0 = np.ones((2, 20), complex)
     train = train_with_sums(xp, rng, α0, 0.5 * α0)
-    α, β = train.solve(f=0.0)
+    train.f = np.zeros(train.n_freq)
+    α, β = train.solve()
     assert not irs2.to_cpu(β).any()
     expected = irs2.to_cpu(train.SA) / irs2.to_cpu(train.AA)
     np.testing.assert_allclose(irs2.to_cpu(α), expected, rtol=1e-5)
@@ -162,7 +164,8 @@ def test_solve_matches_eqs_13_14_for_any_filter(xp, rng):
     α0 = rng.normal(size=(n_out, n_freq)) + 1j * rng.normal(size=(n_out, n_freq))
     train = train_with_sums(xp, rng, α0, 0.3 * α0, noise=0.5)
     f = np.linspace(1, 0, n_freq)
-    α, β = train.solve(f=f)
+    train.f = f
+    α, β = train.solve()
     SS, AA, RR, SR, SA, RA = (irs2.to_cpu(getattr(train, k)) for k in ("SS", "AA", "RR", "SR", "SA", "RA"))
     D = AA - f**2 * np.abs(RA)**2 / RR
     np.testing.assert_allclose(irs2.to_cpu(α), (SA - f**2 * SR * RA / RR) / D, rtol=1e-4)
@@ -185,8 +188,16 @@ def test_solve_checks(xp, rng):
     with pytest.raises(RuntimeError):
         irs2.Train(3, 4, *masks).solve()
     train = train_with_sums(xp, rng, np.ones((2, 10), complex), np.ones((2, 10), complex))
+    train.f = np.ones(7)
     with pytest.raises(ValueError):
-        train.solve(f=np.ones(7))
+        train.solve()
+
+
+def test_default_filter():
+    train = irs2.Train(3, 4, *make_masks(n_rows=2))
+    assert train.f.shape == (train.n_freq,)
+    assert train.f[0] == 0.0                         # zero frequency gets zero weight
+    assert (train.f[1:] == 1.0).all()
 
 
 def test_co_add_then_solve(setup, xp):
@@ -194,4 +205,6 @@ def test_co_add_then_solve(setup, xp):
     train.co_add(cube)
     α, β = train.solve()
     assert α.shape == (4, train.n_freq)
+    assert not irs2.to_cpu(β)[:, 0].any()           # default filter: no β at zero frequency
+    assert irs2.get_backend(train.f) is xp
     assert np.isfinite(irs2.to_cpu(α)).all() and np.isfinite(irs2.to_cpu(β)).all()
