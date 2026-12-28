@@ -219,6 +219,84 @@ class Train:
             self.RA += r[i] * a_conj                # Σ r a*  (Z, Eq. 10)
         self.n_frames += s.shape[0]
 
+    def solve(self, f=1.0):
+        """
+        Compute the IRS² frequency dependent weights α and β from the sums.
+
+        Uses Eqs. 13-14 of the IRS² paper, in this implementation's notation (see
+        the class docstring)::
+
+            D = AA − f² RA·RA* / RR
+            α = (SA − f² SR·RA / RR) / D
+            β = f (SR·AA − SA·RA*) / (RR·D)
+
+        Call after ``co_add`` has accumulated the training frames. Can be called
+        again, for example with a different filter, and more frames can be added
+        with ``co_add`` before solving again.
+
+        Parameters
+        ----------
+        f : float or ndarray, optional
+            Real valued apodizing filter for the interleaved reference pixels,
+            either a scalar or an array of length ``n_freq`` (one value per
+            frequency of the real FFT). ``f = 1`` everywhere gives Eqs. 11-12, the
+            weights without a filter; ``f = 0`` drops the interleaved reference
+            pixels, so β = 0 and α = SA / AA. Default is 1.
+
+        Returns
+        -------
+        α, β : ndarray
+            Complex weights for the reference amplifier and the interleaved
+            reference pixels, shape ``(n_out, n_freq)``, complex64, on the same
+            device as the sums. Also stored as ``self.α`` and ``self.β``; the filter
+            is stored as ``self.f``.
+
+        Raises
+        ------
+        RuntimeError
+            If no frames have been accumulated yet.
+        ValueError
+            If ``f`` is neither a scalar nor an array of length ``n_freq``.
+
+        Notes
+        -----
+        1) The weights are solved in double precision, then stored as complex64 to
+           match the float32 data they will be applied to.
+        2) At frequencies with no reference-pixel power (RR = 0) or where the
+           denominator D vanishes, the system has no solution; α and β are set to 0
+           there rather than to NaN or infinity.
+        3) IRS² algorithm: Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003.
+           GPU implementation by Bernard J. Rauscher, Principal Scientist, Rauscher
+           Scientific LLC, assisted by AI (Claude and Gemini).
+        """
+        if self.n_frames == 0:
+            raise RuntimeError("No frames accumulated: call co_add before solve.")
+
+        xp = rs.get_backend(self.SS)
+        f = xp.asarray(f, dtype=xp.float64)
+        if f.ndim == 0:
+            f = xp.full(self.n_freq, f, dtype=xp.float64)
+        elif f.shape != (self.n_freq,):
+            raise ValueError(f"f must be a scalar or have shape ({self.n_freq},), "
+                             f"got {f.shape}.")
+        f2 = f * f
+
+        # Frequencies where the system can be solved
+        has_r = self.RR > 0
+        RR = xp.where(has_r, self.RR, 1.0)            # avoid dividing by zero
+        RA2 = self.RA.real**2 + self.RA.imag**2         # RA·RA*, real
+        D = self.AA - f2 * RA2 / RR                      # common denominator, real
+        ok = has_r & (D > 1e-12 * self.AA)
+        D = xp.where(ok, D, 1.0)
+
+        α = (self.SA - f2 * self.SR * self.RA / RR) / D                    # Eq. 13
+        β = f * (self.SR * self.AA - self.SA * self.RA.conj()) / (RR * D)  # Eq. 14
+
+        self.α = xp.where(ok, α, 0).astype(xp.complex64)
+        self.β = xp.where(ok, β, 0).astype(xp.complex64)
+        self.f = f
+        return self.α, self.β
+
 
 def _rfft(x, xp):
     """
