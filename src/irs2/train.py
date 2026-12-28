@@ -52,7 +52,8 @@ class Train:
     LLC, assisted by AI (Claude and Gemini).
     """
 
-    def __init__(self, n_sutr, n_out, s_mask, r_mask, s_tmask, r_tmask, fill_window=20.0):
+    def __init__(self, n_sutr, n_out, s_mask, r_mask, s_tmask, r_tmask, fill_window=20.0,
+                 *, pixel_freq):
 
         self.nz = n_sutr       # Number of frames sampling up-the-ramp
         self.n_out = n_out     # Number of HxRG outputs.
@@ -88,6 +89,18 @@ class Train:
         # are sums over many frames, and solving for α and β takes differences of
         # products of them, which loses accuracy in float32.
         self.n_freq = self.s_tmask.size // 2 + 1  # Real FFT length of one frame
+
+        # Pixel frequency: the rate at which pixel times tick on the uniform time
+        # grid, in Hz (e.g. 100e3 for 100 kHz). Required, with no default, because
+        # it depends on how the detector is clocked. It sets the frequency of each
+        # element of the sums, weights and filter.
+        if not pixel_freq > 0:
+            raise ValueError(f"pixel_freq must be positive (Hz), got {pixel_freq}.")
+        self.pixel_freq = float(pixel_freq)
+
+        # Frequency of each element along the last axis of the sums, α, β and f, in
+        # Hz: 0 up to the Nyquist frequency, pixel_freq / 2. NumPy, for plotting.
+        self.freq = np.fft.rfftfreq(self.s_tmask.size, d=1.0 / self.pixel_freq)
         self.n_frames = 0  # Number of frames summed so far
         self.SS = None     # Σ s s*  (paper N, Eq. 5)   real,    (n_out, n_freq)
         self.AA = None     # Σ a a*  (paper R, Eq. 6)   real,    (1, n_freq)
