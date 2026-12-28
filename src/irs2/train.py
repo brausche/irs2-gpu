@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 import scipy.fft
 import rstools as rs
@@ -52,8 +54,8 @@ class Train:
     LLC, assisted by AI (Claude and Gemini).
     """
 
-    def __init__(self, n_sutr, n_out, s_mask, r_mask, s_tmask, r_tmask, fill_window=20.0,
-                 *, pixel_freq):
+    def __init__(self, n_sutr, n_out, pixel_freq, s_mask, r_mask, s_tmask, r_tmask,
+                 fill_window=20.0, verbose=True):
 
         self.nz = n_sutr       # Number of frames sampling up-the-ramp
         self.n_out = n_out     # Number of HxRG outputs.
@@ -89,6 +91,9 @@ class Train:
         # are sums over many frames, and solving for α and β takes differences of
         # products of them, which loses accuracy in float32.
         self.n_freq = self.s_tmask.size // 2 + 1  # Real FFT length of one frame
+
+        # Print a progress line from each co_add call (it can take minutes)
+        self.verbose = verbose
 
         # Pixel frequency: the rate at which pixel times tick on the uniform time
         # grid, in Hz (e.g. 100e3 for 100 kHz). Required, with no default, because
@@ -144,6 +149,9 @@ class Train:
         # Are we using GPU or CPU
         xp = rs.get_backend(data_cube)
 
+        # Progress line, printed step by step as co_add runs
+        beat = _Heartbeat(xp, self.verbose, f"co_add ({data_cube.shape[0]} frames):")
+
         # Work in float32 (raw frames are often integers)
         data_cube = xp.asarray(data_cube, dtype=xp.float32)
 
@@ -170,6 +178,7 @@ class Train:
         # built into Λ. It contains a linear modeling matrix that operates directly
         # on the data. 
         Δ = data_cube - xp.einsum('ij,jkl->ikl', self.Λ.M, data_cube)
+        beat.tick("line fits")
 
         # Convert from data cube to timeseries.
         Δ = rs.to_timeseries(Δ, n_out=self.n_out) # Format is (nz, n_out, n_pixels)
@@ -182,6 +191,7 @@ class Train:
         # and output: Δ_s is (nz, n_out, n_science), Δ_r is (nz, n_out, n_reference).
         Δ_s = Δ[..., self.s_mask]
         Δ_r = Δ[..., self.r_mask]
+        beat.tick("time series")
 
         # Both Δ_s and Δ_r have strong 1/f noise in the last axis. We want to find
         # outliers in data that have had the 1/f filtered out. Then, mark these outliers by
@@ -189,12 +199,14 @@ class Train:
         # and after each outlier and one pixel one row above and one row below each outlier.
         Δ_s[rs.flag_outliers(Δ_s, row_len=Δ_s.shape[-1] // ny)] = xp.nan
         Δ_r[rs.flag_outliers(Δ_r, row_len=Δ_r.shape[-1] // ny)] = xp.nan
+        beat.tick("outliers")
 
         # Turn Δ_s and Δ_r into real time series on the uniform time grid, with NaN
         # in every gap: the other kind of pixel, the clocking overheads, and the
         # flagged outliers. These gaps are filled later by Fourier interpolation.
         Δ_s = to_time_grid(Δ_s, self.s_tmask)  # (nz, n_out, grid length)
         Δ_r = to_time_grid(Δ_r, self.r_tmask)
+        beat.tick("time grid")
 
         # Fill all the NaNs with a Gaussian-weighted average of the nearby valid
         # samples, as a starting point for iterative Fourier interpolation. STUB:
@@ -202,6 +214,7 @@ class Train:
         # implement Fourier interpolation as an upgrade.
         Δ_s = self.gauss_fill.fill(Δ_s) # Δ_s.shape = (nz, n_out, 688128)
         Δ_r = self.gauss_fill.fill(Δ_r) # Δ_s.shape = (nz, n_out, 688128)
+        beat.tick("Gauss fill")
 
         # IRS² uses the reference amplifier (AKA channel or output) an interleaved reference
         # pixels. If the clocking pattern does not provide the reference output, use
@@ -221,6 +234,7 @@ class Train:
         s = _rfft(Δ_s, xp); del Δ_s  # (nz, n_out, n_freq)
         r = _rfft(Δ_r, xp); del Δ_r  # (nz, n_out, n_freq)
         a = _rfft(Δ_a, xp); del Δ_a  # (nz, 1, n_freq)
+        beat.tick("FFTs")
 
         # Accumulate the IRS² sums over the frames (Eqs. 5-10 of the IRS² paper),
         # one frame at a time so the temporary products stay one frame in size.
@@ -235,6 +249,8 @@ class Train:
             self.SA += s[i] * a_conj                # Σ s a*  (Y, Eq. 9)
             self.RA += r[i] * a_conj                # Σ r a*  (Z, Eq. 10)
         self.n_frames += s.shape[0]
+        beat.tick("sums")
+        beat.done(f"{self.n_frames} frames summed so far")
 
     def solve(self):
         """
@@ -316,3 +332,34 @@ def _rfft(x, xp):
     if xp is np:
         return scipy.fft.rfft(x, axis=-1, workers=-1)
     return xp.fft.rfft(x, axis=-1)
+
+
+class _Heartbeat:
+    """
+    Progress line for long-running steps: prints a label, then each step's name and
+    elapsed time as it finishes, all on one line, then the total. On the GPU it
+    waits for queued work to finish before timing each step, so the times are
+    real; that waiting happens only when enabled.
+    """
+
+    def __init__(self, xp, enabled, label):
+        self.xp, self.enabled = xp, enabled
+        self.t0 = self.t = time.perf_counter()
+        if enabled:
+            print(label, end="", flush=True)
+
+    def _now(self):
+        if self.xp is not np:
+            self.xp.cuda.get_current_stream().synchronize()
+        return time.perf_counter()
+
+    def tick(self, step):
+        if self.enabled:
+            now = self._now()
+            print(f" {step} {now - self.t:.1f} s,", end="", flush=True)
+            self.t = now
+
+    def done(self, note=""):
+        if self.enabled:
+            total = self._now() - self.t0
+            print(f" total {total:.1f} s" + (f"; {note}" if note else ""), flush=True)
