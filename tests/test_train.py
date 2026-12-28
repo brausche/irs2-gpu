@@ -61,10 +61,49 @@ def test_irs2_sums_allocated(setup, xp):
     assert train.α is None and train.β is None and train.f is None
 
 
-def test_irs2_sums_persist_across_calls(setup, xp):
+def test_irs2_sums_accumulate(setup, xp):
     train, cube = setup
     train.co_add(cube)
-    train.N += 1.0                                  # stand-in for accumulation
-    N = train.N
-    train.co_add(cube)
-    assert train.N is N                             # not re-created on later calls
+    N, X = train.N, train.X
+    N1, X1 = irs2.to_cpu(N).copy(), irs2.to_cpu(X).copy()
+    assert train.n_frames == 5
+    train.co_add(cube)                              # same data again ...
+    assert train.N is N                             # ... added into the same arrays
+    assert train.n_frames == 10
+    np.testing.assert_allclose(irs2.to_cpu(train.N), 2 * N1, rtol=1e-6)
+    np.testing.assert_allclose(irs2.to_cpu(train.X), 2 * X1, rtol=1e-6, atol=1e-6 * np.abs(X1).max())
+
+
+def test_irs2_sums_match_definitions(xp, rng):
+    """N, R, P, X, Y, Z equal Eqs. 5-10 computed directly from the time series."""
+    import irs2.train as tr
+    nz, n_out, ny = 3, 4, 6
+    masks = make_masks(ny)
+    wout = masks[0].size // ny
+    cube = xp.asarray(rng.normal(size=(nz, ny, n_out * wout)).astype(np.float32))
+    train = irs2.Train(nz, n_out, *masks)
+
+    # Capture the time series co_add builds, just before they are transformed
+    captured = {}
+    real_rfft = tr._rfft
+    def spy(x, xp_):
+        captured.setdefault("series", []).append(irs2.to_cpu(x).astype(np.float64))
+        return real_rfft(x, xp_)
+    tr._rfft = spy
+    try:
+        train.co_add(cube)
+    finally:
+        tr._rfft = real_rfft
+    s_ts, r_ts, a_ts = captured["series"]          # Δ_s, Δ_r, Δ_a in call order
+    n, ρ, r = (np.fft.rfft(t, axis=-1) for t in (s_ts, r_ts, a_ts))
+
+    def check(name, expected):
+        got = irs2.to_cpu(getattr(train, name))
+        np.testing.assert_allclose(got, expected, rtol=1e-4, atol=1e-4 * np.abs(expected).max())
+
+    check("N", (n * n.conj()).real.sum(0))
+    check("R", (r * r.conj()).real.sum(0))
+    check("P", (ρ * ρ.conj()).real.sum(0))
+    check("X", (n * ρ.conj()).sum(0))
+    check("Y", (n * r.conj()).sum(0))
+    check("Z", (ρ * r.conj()).sum(0))

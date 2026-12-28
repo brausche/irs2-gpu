@@ -1,3 +1,5 @@
+import numpy as np
+import scipy.fft
 import rstools as rs
 
 from .time_grid import to_time_grid
@@ -144,7 +146,39 @@ class Train:
         # In the IRS² paper, we named the normal, science pixels, "n". The interleaved
         # reference pixels were, "p". The reference output/amplifier was, "r". For this
         # implementation, we map the names:
-        # n ==> s for "science" pixels,
-        # p ==> r for interleaved "reference" pixels, and
-        # r ==> a for reference "amplifier".
+        # n ==> Δ_s for "science" pixels deviations,
+        # p ==> Δ_r for interleaved "reference" pixels deviations, and
+        # r ==> Δ_a for reference "amplifier" deviations.
+        #
+        # Fourier transform every frame of every output along time, all in one batched
+        # real FFT per array (complex64 for float32 data). The originals are freed as
+        # soon as they are transformed, to keep peak memory down.
+        n = _rfft(Δ_s, xp); del Δ_s  # (nz, n_out, n_freq)
+        ρ = _rfft(Δ_r, xp); del Δ_r  # (nz, n_out, n_freq)
+        r = _rfft(Δ_a, xp); del Δ_a  # (nz, 1, n_freq)
 
+        # Accumulate the IRS² sums over the frames (Eqs. 5-10 of the IRS² paper),
+        # one frame at a time so the temporary products stay one frame in size.
+        # Products are formed in single precision and added into the double
+        # precision sums.
+        #   N = Σ n n*,  R = Σ r r*,  P = Σ ρ ρ*     (real)
+        #   X = Σ n ρ*,  Y = Σ n r*,  Z = Σ ρ r*     (complex)
+        for i in range(n.shape[0]):
+            r_conj = r[i].conj()
+            self.N += n[i].real**2 + n[i].imag**2
+            self.R += r[i].real**2 + r[i].imag**2
+            self.P += ρ[i].real**2 + ρ[i].imag**2
+            self.X += n[i] * ρ[i].conj()
+            self.Y += n[i] * r_conj
+            self.Z += ρ[i] * r_conj
+        self.n_frames += n.shape[0]
+
+
+def _rfft(x, xp):
+    """
+    Real FFT along the last axis, batched over all leading axes. CuPy's FFT on the
+    GPU; SciPy's on the CPU, which keeps float32 as complex64 and uses every core.
+    """
+    if xp is np:
+        return scipy.fft.rfft(x, axis=-1, workers=-1)
+    return xp.fft.rfft(x, axis=-1)
