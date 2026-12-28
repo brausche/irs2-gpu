@@ -1,8 +1,56 @@
+import numpy as np
+import scipy.fft
 import rstools as rs
 
 from .time_grid import to_time_grid
 
 class Train:
+    """
+    Train IRS² on dark data: accumulate the IRS² sums over many frames, from which
+    the frequency dependent weights α and β are computed.
+
+    Notation
+    --------
+    This implementation names the three kinds of data by what they are, rather than
+    with the IRS² paper's letters:
+
+    =====  ==========================================  =====
+    Code   Meaning                                     Paper
+    =====  ==========================================  =====
+    s      science (normal) pixels, ``Δ_s``             n
+    r      interleaved reference pixels, ``Δ_r``        ρ
+    a      reference amplifier (output), ``Δ_a``        r
+    =====  ==========================================  =====
+
+    The sums are named by the two quantities they correlate. All are functions of
+    frequency, summed over training frames, with * the complex conjugate:
+
+    =====  ===========  ===========  =========
+    Code   Contents     Paper        Equation
+    =====  ===========  ===========  =========
+    SS     Σ s s*       N            Eq. 5
+    AA     Σ a a*       R            Eq. 6
+    RR     Σ r r*       P            Eq. 7
+    SR     Σ s r*       X            Eq. 8
+    SA     Σ s a*       Y            Eq. 9
+    RA     Σ r a*       Z            Eq. 10
+    =====  ===========  ===========  =========
+
+    ``α`` weights the reference amplifier and ``β`` the interleaved reference pixels,
+    as in the paper. With the apodizing filter ``f`` (real valued; Eqs. 13-14)::
+
+        D = AA − f² RA·RA* / RR
+        α = (SA − f² SR·RA / RR) / D
+        β = f (SR·AA − SA·RA*) / (RR·D)
+
+    Equation numbers refer to Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003.
+
+    Notes
+    -----
+    IRS² algorithm: Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003. GPU
+    implementation by Bernard J. Rauscher, Principal Scientist, Rauscher Scientific
+    LLC, assisted by AI (Claude and Gemini).
+    """
 
     def __init__(self, n_sutr, n_out, s_mask, r_mask, s_tmask, r_tmask, fill_window=20.0):
 
@@ -29,20 +77,50 @@ class Train:
                                            # including the RESET frame, even though
                                            # it is not digitized and saved.
 
-        # Declare IRS² sums (see pages 7–8 of the IRS² paper).
-        self.N = [] # Real valued, Fourier domaine
-        self.R = [] # Real valued, Fourier domaine
-        self.P = [] # Real valued, Fourier domaine
-        self.X = [] # Complex valued, Fourier domaine
-        self.Y = [] # Complex valued, Fourier domaine
-        self.Z = [] # Complex valued, Fourier domaine
+        # IRS² sums, named by the two quantities they correlate (see the class
+        # docstring for the mapping to the paper's N, R, P, X, Y, Z). Accumulated
+        # over every frame passed to co_add. Each is a function of frequency for each
+        # output: shape (n_out, n_freq), where n_freq is the length of the real FFT of
+        # one frame's time series on the uniform grid. AA involves only the reference
+        # amplifier, which is common to all outputs, so it has shape (1, n_freq) and
+        # broadcasts. The arrays are created on the data's device on the first call
+        # to co_add (see _allocate_sums). They accumulate in double precision: they
+        # are sums over many frames, and solving for α and β takes differences of
+        # products of them, which loses accuracy in float32.
+        self.n_freq = self.s_tmask.size // 2 + 1  # Real FFT length of one frame
+        self.n_frames = 0  # Number of frames summed so far
+        self.SS = None     # Σ s s*  (paper N, Eq. 5)   real,    (n_out, n_freq)
+        self.AA = None     # Σ a a*  (paper R, Eq. 6)   real,    (1, n_freq)
+        self.RR = None     # Σ r r*  (paper P, Eq. 7)   real,    (n_out, n_freq)
+        self.SR = None     # Σ s r*  (paper X, Eq. 8)   complex, (n_out, n_freq)
+        self.SA = None     # Σ s a*  (paper Y, Eq. 9)   complex, (n_out, n_freq)
+        self.RA = None     # Σ r a*  (paper Z, Eq. 10)  complex, (n_out, n_freq)
 
-        # Declare IRS² frequency dependent weights
-        self.α = [] # Complex valued, Fourier domaine
-        self.β = [] # Complex valued, Fourier domaine
+        # IRS² frequency dependent weights, computed from the sums after training:
+        # α for the reference amplifier, β for the interleaved reference pixels
+        self.α = None # Complex valued, Fourier domain, (n_out, n_freq)
+        self.β = None # Complex valued, Fourier domain, (n_out, n_freq)
 
-        # Declare the IRS² apodizing filter
-        self.f = [] # Real valued, Fourier domaine
+        # IRS² apodizing filter
+        self.f = None # Real valued, Fourier domain, (n_freq,)
+
+    def _allocate_sums(self, xp):
+        """
+        Create the IRS² sums, filled with zeros, on the device of ``xp``. If they
+        already exist on another device, move them instead, keeping what has been
+        accumulated.
+        """
+        if self.SS is None:
+            shape = (self.n_out, self.n_freq)
+            self.SS = xp.zeros(shape, dtype=xp.float64)
+            self.AA = xp.zeros((1, self.n_freq), dtype=xp.float64)
+            self.RR = xp.zeros(shape, dtype=xp.float64)
+            self.SR = xp.zeros(shape, dtype=xp.complex128)
+            self.SA = xp.zeros(shape, dtype=xp.complex128)
+            self.RA = xp.zeros(shape, dtype=xp.complex128)
+        elif rs.get_backend(self.SS) is not xp:
+            for name in ("SS", "AA", "RR", "SR", "SA", "RA"):
+                setattr(self, name, xp.asarray(rs.to_cpu(getattr(self, name))))
 
     def co_add(self, data_cube):
 
@@ -63,6 +141,10 @@ class Train:
             self.r_mask = xp.asarray(self.r_mask, dtype=bool)
             self.s_tmask = xp.asarray(self.s_tmask, dtype=bool)
             self.r_tmask = xp.asarray(self.r_tmask, dtype=bool)
+
+        # Create the IRS² sums on the data's device (first call only)
+        if self.SS is None or rs.get_backend(self.SS) is not xp:
+            self._allocate_sums(xp)
 
         # Number of rows, needed later to find each sample's row neighbors
         ny = data_cube.shape[1]
@@ -110,9 +192,39 @@ class Train:
         Δ_a = xp.mean(Δ_r, axis=1, keepdims=True)
 
         # In the IRS² paper, we named the normal, science pixels, "n". The interleaved
-        # reference pixels were, "p". The reference output/amplifier was, "r". For this
-        # implementation, we map the names:
-        # n ==> s for "science" pixels,
-        # p ==> r for interleaved "reference" pixels, and
-        # r ==> a for reference "amplifier".
+        # reference pixels were, "ρ". The reference output/amplifier was, "r". This
+        # implementation names them by what they are instead (see the class docstring):
+        # n ==> s for "science" pixels deviations, Δ_s,
+        # ρ ==> r for interleaved "reference" pixels deviations, Δ_r, and
+        # r ==> a for reference "amplifier" deviations, Δ_a.
+        #
+        # Fourier transform every frame of every output along time, all in one batched
+        # real FFT per array (complex64 for float32 data). The time series are freed
+        # as soon as they are transformed, to keep peak memory down.
+        s = _rfft(Δ_s, xp); del Δ_s  # (nz, n_out, n_freq)
+        r = _rfft(Δ_r, xp); del Δ_r  # (nz, n_out, n_freq)
+        a = _rfft(Δ_a, xp); del Δ_a  # (nz, 1, n_freq)
 
+        # Accumulate the IRS² sums over the frames (Eqs. 5-10 of the IRS² paper),
+        # one frame at a time so the temporary products stay one frame in size.
+        # Products are formed in single precision and added into the double
+        # precision sums.
+        for i in range(s.shape[0]):
+            a_conj = a[i].conj()
+            self.SS += s[i].real**2 + s[i].imag**2  # Σ s s*  (N, Eq. 5)
+            self.AA += a[i].real**2 + a[i].imag**2  # Σ a a*  (R, Eq. 6)
+            self.RR += r[i].real**2 + r[i].imag**2  # Σ r r*  (P, Eq. 7)
+            self.SR += s[i] * r[i].conj()           # Σ s r*  (X, Eq. 8)
+            self.SA += s[i] * a_conj                # Σ s a*  (Y, Eq. 9)
+            self.RA += r[i] * a_conj                # Σ r a*  (Z, Eq. 10)
+        self.n_frames += s.shape[0]
+
+
+def _rfft(x, xp):
+    """
+    Real FFT along the last axis, batched over all leading axes. CuPy's FFT on the
+    GPU; SciPy's on the CPU, which keeps float32 as complex64 and uses every core.
+    """
+    if xp is np:
+        return scipy.fft.rfft(x, axis=-1, workers=-1)
+    return xp.fft.rfft(x, axis=-1)
