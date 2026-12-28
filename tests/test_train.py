@@ -48,13 +48,13 @@ def test_co_add_rejects_mismatched_masks(xp, rng):
 
 def test_irs2_sums_allocated(setup, xp):
     train, cube = setup
-    assert train.N is None                          # nothing until the first co_add
+    assert train.SS is None                         # nothing until the first co_add
     train.co_add(cube)
     n_freq = train.s_tmask.size // 2 + 1
     assert train.n_freq == n_freq
-    for name, shape, dtype in [("N", (4, n_freq), np.float64), ("R", (1, n_freq), np.float64),
-                               ("P", (4, n_freq), np.float64), ("X", (4, n_freq), np.complex128),
-                               ("Y", (4, n_freq), np.complex128), ("Z", (4, n_freq), np.complex128)]:
+    for name, shape, dtype in [("SS", (4, n_freq), np.float64), ("AA", (1, n_freq), np.float64),
+                               ("RR", (4, n_freq), np.float64), ("SR", (4, n_freq), np.complex128),
+                               ("SA", (4, n_freq), np.complex128), ("RA", (4, n_freq), np.complex128)]:
         arr = getattr(train, name)
         assert irs2.get_backend(arr) is xp
         assert arr.shape == shape and arr.dtype == dtype
@@ -64,18 +64,18 @@ def test_irs2_sums_allocated(setup, xp):
 def test_irs2_sums_accumulate(setup, xp):
     train, cube = setup
     train.co_add(cube)
-    N, X = train.N, train.X
-    N1, X1 = irs2.to_cpu(N).copy(), irs2.to_cpu(X).copy()
+    SS, SR = train.SS, train.SR
+    SS1, SR1 = irs2.to_cpu(SS).copy(), irs2.to_cpu(SR).copy()
     assert train.n_frames == 5
     train.co_add(cube)                              # same data again ...
-    assert train.N is N                             # ... added into the same arrays
+    assert train.SS is SS                           # ... added into the same arrays
     assert train.n_frames == 10
-    np.testing.assert_allclose(irs2.to_cpu(train.N), 2 * N1, rtol=1e-6)
-    np.testing.assert_allclose(irs2.to_cpu(train.X), 2 * X1, rtol=1e-6, atol=1e-6 * np.abs(X1).max())
+    np.testing.assert_allclose(irs2.to_cpu(train.SS), 2 * SS1, rtol=1e-6)
+    np.testing.assert_allclose(irs2.to_cpu(train.SR), 2 * SR1, rtol=1e-6, atol=1e-6 * np.abs(SR1).max())
 
 
 def test_irs2_sums_match_definitions(xp, rng):
-    """N, R, P, X, Y, Z equal Eqs. 5-10 computed directly from the time series."""
+    """SS, AA, RR, SR, SA, RA equal Eqs. 5-10 computed directly from the time series."""
     import irs2.train as tr
     nz, n_out, ny = 3, 4, 6
     masks = make_masks(ny)
@@ -95,15 +95,15 @@ def test_irs2_sums_match_definitions(xp, rng):
     finally:
         tr._rfft = real_rfft
     s_ts, r_ts, a_ts = captured["series"]          # Δ_s, Δ_r, Δ_a in call order
-    n, ρ, r = (np.fft.rfft(t, axis=-1) for t in (s_ts, r_ts, a_ts))
+    s, r, a = (np.fft.rfft(t, axis=-1) for t in (s_ts, r_ts, a_ts))
 
     def check(name, expected):
         got = irs2.to_cpu(getattr(train, name))
         np.testing.assert_allclose(got, expected, rtol=1e-4, atol=1e-4 * np.abs(expected).max())
 
-    check("N", (n * n.conj()).real.sum(0))
-    check("R", (r * r.conj()).real.sum(0))
-    check("P", (ρ * ρ.conj()).real.sum(0))
-    check("X", (n * ρ.conj()).sum(0))
-    check("Y", (n * r.conj()).sum(0))
-    check("Z", (ρ * r.conj()).sum(0))
+    check("SS", (s * s.conj()).real.sum(0))   # paper N
+    check("AA", (a * a.conj()).real.sum(0))   # paper R
+    check("RR", (r * r.conj()).real.sum(0))   # paper P
+    check("SR", (s * r.conj()).sum(0))        # paper X
+    check("SA", (s * a.conj()).sum(0))        # paper Y
+    check("RA", (r * a.conj()).sum(0))        # paper Z
