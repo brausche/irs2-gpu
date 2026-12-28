@@ -6,6 +6,7 @@ import pytest
 import irs2
 
 PIXEL_FREQ = 100e3  # Hz; any positive value works for these tests
+F_CUT, F_WIDTH = 10e3, 2e3  # Hz; filter for these tests
 
 
 def make_masks(n_rows, s=16, r=4, n_blocks=2, joh=(2, 3), nroh=5):
@@ -28,7 +29,7 @@ def setup(xp, rng):
     masks = make_masks(ny)
     wout = masks[0].size // ny                     # samples per row of one output
     cube = rng.integers(0, 1000, size=(nz, ny, n_out * wout)).astype(np.uint16)
-    return irs2.Train(nz, n_out, PIXEL_FREQ, *masks), xp.asarray(cube)
+    return irs2.Train(nz, n_out, PIXEL_FREQ, F_CUT, F_WIDTH, *masks), xp.asarray(cube)
 
 
 def test_train_construct_and_co_add(setup, xp):
@@ -42,7 +43,7 @@ def test_train_construct_and_co_add(setup, xp):
 
 def test_co_add_rejects_mismatched_masks(xp, rng):
     masks = make_masks(n_rows=3)                    # masks for 3 rows ...
-    train = irs2.Train(5, 4, PIXEL_FREQ, *masks)
+    train = irs2.Train(5, 4, PIXEL_FREQ, F_CUT, F_WIDTH, *masks)
     cube = xp.asarray(rng.normal(size=(5, 6, 4 * 40)).astype(np.float32))  # ... data with 6
     with pytest.raises(ValueError):
         train.co_add(cube)
@@ -83,7 +84,7 @@ def test_irs2_sums_match_definitions(xp, rng):
     masks = make_masks(ny)
     wout = masks[0].size // ny
     cube = xp.asarray(rng.normal(size=(nz, ny, n_out * wout)).astype(np.float32))
-    train = irs2.Train(nz, n_out, PIXEL_FREQ, *masks)
+    train = irs2.Train(nz, n_out, PIXEL_FREQ, F_CUT, F_WIDTH, *masks)
 
     # Capture the time series co_add builds, just before they are transformed
     captured = {}
@@ -119,7 +120,7 @@ def train_with_sums(xp, rng, α0, β0, n_frames=200, noise=0.0):
     s = α0 a + β0 r (+ noise), with a and r random and independent.
     """
     masks = make_masks(n_rows=2)
-    train = irs2.Train(3, α0.shape[0], PIXEL_FREQ, *masks)
+    train = irs2.Train(3, α0.shape[0], PIXEL_FREQ, F_CUT, F_WIDTH, *masks)
     n_out, n_freq = α0.shape
     train.n_freq = n_freq
     train.freq = np.fft.rfftfreq(2 * (n_freq - 1), d=1 / PIXEL_FREQ)
@@ -189,18 +190,41 @@ def test_solve_zero_power_gives_zero_not_nan(xp, rng):
 def test_solve_checks(xp, rng):
     masks = make_masks(n_rows=2)
     with pytest.raises(RuntimeError):
-        irs2.Train(3, 4, PIXEL_FREQ, *masks).solve()
+        irs2.Train(3, 4, PIXEL_FREQ, F_CUT, F_WIDTH, *masks).solve()
     train = train_with_sums(xp, rng, np.ones((2, 10), complex), np.ones((2, 10), complex))
     train.f = np.ones(7)
     with pytest.raises(ValueError):
         train.solve()
 
 
-def test_default_filter():
-    train = irs2.Train(3, 4, PIXEL_FREQ, *make_masks(n_rows=2))
+def test_filter_built_at_init():
+    import rstools
+    train = irs2.Train(3, 4, PIXEL_FREQ, F_CUT, F_WIDTH, *make_masks(n_rows=2))
     assert train.f.shape == (train.n_freq,)
+    assert (train.f_cut, train.f_width) == (F_CUT, F_WIDTH)
     assert train.f[0] == 0.0                         # zero frequency gets zero weight
-    assert (train.f[1:] == 1.0).all()
+    expected = rstools.lowpass_cosine(train.freq, F_CUT, F_WIDTH)
+    np.testing.assert_array_equal(train.f[1:], expected[1:])
+    assert train.apodize_alpha is False              # off by default, as in the paper
+
+
+def test_filter_parameters_required():
+    with pytest.raises(TypeError):
+        irs2.Train(3, 4, PIXEL_FREQ, *make_masks(n_rows=2))   # f_cut, f_width missing
+
+
+def test_apodize_alpha(xp, rng):
+    n_out, n_freq = 2, 30
+    α0 = rng.normal(size=(n_out, n_freq)) + 1j * rng.normal(size=(n_out, n_freq))
+    f = np.linspace(1, 0, n_freq)
+    plain = train_with_sums(xp, rng, α0, 0.3 * α0, noise=0.5)
+    plain.f = f
+    α_plain, β_plain = plain.solve()
+    plain.apodize_alpha = True
+    α_apod, β_apod = plain.solve()
+    np.testing.assert_allclose(irs2.to_cpu(α_apod), f * irs2.to_cpu(α_plain), rtol=1e-5, atol=1e-7)
+    np.testing.assert_allclose(irs2.to_cpu(β_apod), irs2.to_cpu(β_plain))   # β unchanged
+    assert not irs2.to_cpu(α_apod)[:, -1].any()     # zero where f is zero
 
 
 def test_co_add_then_solve(setup, xp):
@@ -218,7 +242,7 @@ def test_co_add_then_solve(setup, xp):
 
 def test_frequency_vector():
     masks = make_masks(n_rows=2)
-    train = irs2.Train(3, 4, 200e3, *masks)
+    train = irs2.Train(3, 4, 200e3, F_CUT, F_WIDTH, *masks)
     n = masks[2].size                                # length of the time grid
     assert train.pixel_freq == 200e3
     assert train.freq.shape == (train.n_freq,) == train.f.shape
@@ -233,7 +257,7 @@ def test_pixel_freq_is_required_and_positive():
     with pytest.raises(TypeError):
         irs2.Train(3, 4, *masks)                     # no pixel_freq: one argument short
     with pytest.raises(ValueError):
-        irs2.Train(3, 4, 0, *masks)
+        irs2.Train(3, 4, 0, F_CUT, F_WIDTH, *masks)
 
 
 
@@ -241,7 +265,7 @@ def test_pixel_freq_is_required_and_positive():
 
 def test_argument_order():
     masks = make_masks(n_rows=2)
-    train = irs2.Train(3, 4, 200e3, *masks, 15.0)   # pixel_freq after n_out; fill_window last
+    train = irs2.Train(3, 4, 200e3, F_CUT, F_WIDTH, *masks, 15.0)   # pixel_freq after n_out; fill_window last
     assert train.pixel_freq == 200e3 and train.gauss_fill.window == 15.0
 
 
@@ -258,7 +282,7 @@ def test_co_add_heartbeat(setup, xp, capsys):
 
 def test_co_add_quiet(xp, rng, capsys):
     masks = make_masks(n_rows=6)
-    train = irs2.Train(5, 4, PIXEL_FREQ, *masks, verbose=False)
+    train = irs2.Train(5, 4, PIXEL_FREQ, F_CUT, F_WIDTH, *masks, verbose=False)
     cube = xp.asarray(rng.normal(size=(5, 6, 4 * (masks[0].size // 6))).astype(np.float32))
     train.co_add(cube)
     assert capsys.readouterr().out == ""
