@@ -5,6 +5,8 @@ import pytest
 
 import irs2
 
+PIXEL_FREQ = 100e3  # Hz; any positive value works for these tests
+
 
 def make_masks(n_rows, s=16, r=4, n_blocks=2, joh=(2, 3), nroh=5):
     """
@@ -26,7 +28,7 @@ def setup(xp, rng):
     masks = make_masks(ny)
     wout = masks[0].size // ny                     # samples per row of one output
     cube = rng.integers(0, 1000, size=(nz, ny, n_out * wout)).astype(np.uint16)
-    return irs2.Train(nz, n_out, *masks), xp.asarray(cube)
+    return irs2.Train(nz, n_out, *masks, pixel_freq=PIXEL_FREQ), xp.asarray(cube)
 
 
 def test_train_construct_and_co_add(setup, xp):
@@ -40,7 +42,7 @@ def test_train_construct_and_co_add(setup, xp):
 
 def test_co_add_rejects_mismatched_masks(xp, rng):
     masks = make_masks(n_rows=3)                    # masks for 3 rows ...
-    train = irs2.Train(5, 4, *masks)
+    train = irs2.Train(5, 4, *masks, pixel_freq=PIXEL_FREQ)
     cube = xp.asarray(rng.normal(size=(5, 6, 4 * 40)).astype(np.float32))  # ... data with 6
     with pytest.raises(ValueError):
         train.co_add(cube)
@@ -81,7 +83,7 @@ def test_irs2_sums_match_definitions(xp, rng):
     masks = make_masks(ny)
     wout = masks[0].size // ny
     cube = xp.asarray(rng.normal(size=(nz, ny, n_out * wout)).astype(np.float32))
-    train = irs2.Train(nz, n_out, *masks)
+    train = irs2.Train(nz, n_out, *masks, pixel_freq=PIXEL_FREQ)
 
     # Capture the time series co_add builds, just before they are transformed
     captured = {}
@@ -117,9 +119,10 @@ def train_with_sums(xp, rng, α0, β0, n_frames=200, noise=0.0):
     s = α0 a + β0 r (+ noise), with a and r random and independent.
     """
     masks = make_masks(n_rows=2)
-    train = irs2.Train(3, α0.shape[0], *masks)
+    train = irs2.Train(3, α0.shape[0], *masks, pixel_freq=PIXEL_FREQ)
     n_out, n_freq = α0.shape
     train.n_freq = n_freq
+    train.freq = np.fft.rfftfreq(2 * (n_freq - 1), d=1 / PIXEL_FREQ)
     shape = (n_frames, n_out, n_freq)
     cplx = lambda *sh: rng.normal(size=sh) + 1j * rng.normal(size=sh)
     a = cplx(n_frames, 1, n_freq)
@@ -186,7 +189,7 @@ def test_solve_zero_power_gives_zero_not_nan(xp, rng):
 def test_solve_checks(xp, rng):
     masks = make_masks(n_rows=2)
     with pytest.raises(RuntimeError):
-        irs2.Train(3, 4, *masks).solve()
+        irs2.Train(3, 4, *masks, pixel_freq=PIXEL_FREQ).solve()
     train = train_with_sums(xp, rng, np.ones((2, 10), complex), np.ones((2, 10), complex))
     train.f = np.ones(7)
     with pytest.raises(ValueError):
@@ -194,7 +197,7 @@ def test_solve_checks(xp, rng):
 
 
 def test_default_filter():
-    train = irs2.Train(3, 4, *make_masks(n_rows=2))
+    train = irs2.Train(3, 4, *make_masks(n_rows=2), pixel_freq=PIXEL_FREQ)
     assert train.f.shape == (train.n_freq,)
     assert train.f[0] == 0.0                         # zero frequency gets zero weight
     assert (train.f[1:] == 1.0).all()
@@ -208,3 +211,28 @@ def test_co_add_then_solve(setup, xp):
     assert not irs2.to_cpu(β)[:, 0].any()           # default filter: no β at zero frequency
     assert irs2.get_backend(train.f) is xp
     assert np.isfinite(irs2.to_cpu(α)).all() and np.isfinite(irs2.to_cpu(β)).all()
+
+
+
+# --- frequencies --------------------------------------------------------------
+
+def test_frequency_vector():
+    masks = make_masks(n_rows=2)
+    train = irs2.Train(3, 4, *masks, pixel_freq=200e3)
+    n = masks[2].size                                # length of the time grid
+    assert train.pixel_freq == 200e3
+    assert train.freq.shape == (train.n_freq,) == train.f.shape
+    assert train.freq[0] == 0.0
+    np.testing.assert_allclose(train.freq[1], 200e3 / n)
+    if n % 2 == 0:
+        np.testing.assert_allclose(train.freq[-1], 100e3)  # Nyquist
+
+
+def test_pixel_freq_is_required_and_positive():
+    masks = make_masks(n_rows=2)
+    with pytest.raises(TypeError):
+        irs2.Train(3, 4, *masks)                     # no default: must be given
+    with pytest.raises(TypeError):
+        irs2.Train(3, 4, *masks, 20.0, 100e3)        # keyword only
+    with pytest.raises(ValueError):
+        irs2.Train(3, 4, *masks, pixel_freq=0)
