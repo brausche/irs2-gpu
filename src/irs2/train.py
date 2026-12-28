@@ -54,7 +54,7 @@ class Train:
     LLC, assisted by AI (Claude and Gemini).
     """
 
-    def __init__(self, n_sutr, n_out, s_mask, r_mask, s_tmask, r_tmask, pixel_freq,
+    def __init__(self, n_sutr, n_out, pixel_freq, s_mask, r_mask, s_tmask, r_tmask,
                  fill_window=20.0, verbose=True):
 
         self.nz = n_sutr       # Number of frames sampling up-the-ramp
