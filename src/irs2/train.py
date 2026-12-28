@@ -37,10 +37,11 @@ class Train:
     =====  ===========  ===========  =========
 
     ``α`` weights the reference amplifier and ``β`` the interleaved reference pixels,
-    as in the paper. Without the apodizing filter (Eqs. 11-12)::
+    as in the paper. With the apodizing filter ``f`` (real valued; Eqs. 13-14)::
 
-        α = (SA·RR − SR·RA) / (AA·RR − RA·RA*)
-        β = (SR·AA − SA·RA*) / (AA·RR − RA·RA*)
+        D = AA − f² RA·RA* / RR
+        α = (SA − f² SR·RA / RR) / D
+        β = f (SR·AA − SA·RA*) / (RR·D)
 
     Equation numbers refer to Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003.
 
