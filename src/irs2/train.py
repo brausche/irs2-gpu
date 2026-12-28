@@ -6,13 +6,13 @@ class Train:
 
     def __init__(self, n_sutr, n_out, s_mask, r_mask, s_tmask, r_tmask, fill_window=20.0):
 
-        self.nz = n_sutr                 # Number of frames sampling up-the-ramp
-        self.n_out = n_out               # Number of HxRG outputs.
-        self.s_mask = s_mask # A boolean mask indicating the locations of science pixels
-                             #     in time-ordered pixel data. Moved to the data's
-                             #     device on the first call to co_add.
-        self.r_mask = r_mask # A boolean mask giving the locations of interleaved
-                             #     reference pixels in time-ordered pixel data.
+        self.nz = n_sutr       # Number of frames sampling up-the-ramp
+        self.n_out = n_out     # Number of HxRG outputs.
+        self.s_mask = s_mask   # A boolean mask indicating the locations of science pixels
+                               #     in time-ordered pixel data. Moved to the data's
+                               #     device on the first call to co_add.
+        self.r_mask = r_mask   # A boolean mask giving the locations of interleaved
+                               #     reference pixels in time-ordered pixel data.
         self.s_tmask = s_tmask # Boolean masks giving the locations of science and
         self.r_tmask = r_tmask #     reference pixels on the uniform time grid of a
                                #     frame, including all clocking overheads.
@@ -98,9 +98,21 @@ class Train:
         Δ_r = to_time_grid(Δ_r, self.r_tmask)
 
         # Fill all the NaNs with a Gaussian-weighted average of the nearby valid
-        # samples, as a starting point for iterative Fourier interpolation.
-        Δ_s = self.gauss_fill.fill(Δ_s)
-        Δ_r = self.gauss_fill.fill(Δ_r)
+        # samples, as a starting point for iterative Fourier interpolation. STUB:
+        # for now, 12/28, we will use these fill values to get it working. We will
+        # implement Fourier interpolation as an upgrade.
+        Δ_s = self.gauss_fill.fill(Δ_s) # Δ_s.shape = (nz, n_out, 688128)
+        Δ_r = self.gauss_fill.fill(Δ_r) # Δ_s.shape = (nz, n_out, 688128)
 
-        self.Δ_s = Δ_s
-        self.Δ_r = Δ_r
+        # IRS² uses the reference amplifier (AKA channel or output) an interleaved reference
+        # pixels. If the clocking pattern does not provide the reference output, use
+        # an average of the interleaved reference pixels to track common mode.
+        Δ_a = xp.mean(Δ_r, axis=1, keepdims=True)
+
+        # In the IRS² paper, we named the normal, science pixels, "n". The interleaved
+        # reference pixels were, "p". The reference output/amplifier was, "r". For this
+        # implementation, we map the names:
+        # n ==> s for "science" pixels,
+        # p ==> r for interleaved "reference" pixels, and
+        # r ==> a for reference "amplifier".
+

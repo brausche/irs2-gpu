@@ -18,7 +18,8 @@ pipeline and is described in:
 > Detector Systems." *PASP* 129, no. 980 (2017): 105003.
 > https://doi.org/10.1088/1538-3873/aa83fd
 
-If you use this software, please cite that paper.
+If you use this software, please cite that paper. Throughout the software, we occasionally
+refer to this publication as the "IRS²" paper and similar.
 
 ## History and contributions
 
