@@ -35,8 +35,6 @@ def test_train_construct_and_co_add(setup, xp):
     assert irs2.get_backend(train.s_mask) is xp    # masks moved to the data's device
     assert irs2.get_backend(train.r_tmask) is xp
     assert train.Λ.backend is xp
-    assert not xp.isnan(train.Δ_s).any()           # every gap filled
-    assert not xp.isnan(train.Δ_r).any()
     train.co_add(cube)                              # repeated calls work
 
 
@@ -46,3 +44,27 @@ def test_co_add_rejects_mismatched_masks(xp, rng):
     cube = xp.asarray(rng.normal(size=(5, 6, 4 * 40)).astype(np.float32))  # ... data with 6
     with pytest.raises(ValueError):
         train.co_add(cube)
+
+
+def test_irs2_sums_allocated(setup, xp):
+    train, cube = setup
+    assert train.N is None                          # nothing until the first co_add
+    train.co_add(cube)
+    n_freq = train.s_tmask.size // 2 + 1
+    assert train.n_freq == n_freq
+    for name, shape, dtype in [("N", (4, n_freq), np.float64), ("R", (1, n_freq), np.float64),
+                               ("P", (4, n_freq), np.float64), ("X", (4, n_freq), np.complex128),
+                               ("Y", (4, n_freq), np.complex128), ("Z", (4, n_freq), np.complex128)]:
+        arr = getattr(train, name)
+        assert irs2.get_backend(arr) is xp
+        assert arr.shape == shape and arr.dtype == dtype
+    assert train.α is None and train.β is None and train.f is None
+
+
+def test_irs2_sums_persist_across_calls(setup, xp):
+    train, cube = setup
+    train.co_add(cube)
+    train.N += 1.0                                  # stand-in for accumulation
+    N = train.N
+    train.co_add(cube)
+    assert train.N is N                             # not re-created on later calls

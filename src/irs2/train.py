@@ -29,20 +29,48 @@ class Train:
                                            # including the RESET frame, even though
                                            # it is not digitized and saved.
 
-        # Declare IRS² sums (see pages 7–8 of the IRS² paper).
-        self.N = [] # Real valued, Fourier domaine
-        self.R = [] # Real valued, Fourier domaine
-        self.P = [] # Real valued, Fourier domaine
-        self.X = [] # Complex valued, Fourier domaine
-        self.Y = [] # Complex valued, Fourier domaine
-        self.Z = [] # Complex valued, Fourier domaine
+        # IRS² sums (see pages 7–8 of the IRS² paper), accumulated over every frame
+        # passed to co_add. Each is a function of frequency for each output: shape
+        # (n_out, n_freq), where n_freq is the length of the real FFT of one frame's
+        # time series on the uniform grid. R involves only the reference amplifier,
+        # which is common to all outputs, so it has shape (1, n_freq) and broadcasts.
+        # The arrays are created on the data's device on the first call to co_add
+        # (see _allocate_sums). They accumulate in double precision: they are sums
+        # over many frames, and solving for α and β takes differences of products of
+        # them, which loses accuracy in float32.
+        self.n_freq = self.s_tmask.size // 2 + 1  # Real FFT length of one frame
+        self.n_frames = 0  # Number of frames summed so far
+        self.N = None      # Real valued, Fourier domain, (n_out, n_freq)
+        self.R = None      # Real valued, Fourier domain, (1, n_freq)
+        self.P = None      # Real valued, Fourier domain, (n_out, n_freq)
+        self.X = None      # Complex valued, Fourier domain, (n_out, n_freq)
+        self.Y = None      # Complex valued, Fourier domain, (n_out, n_freq)
+        self.Z = None      # Complex valued, Fourier domain, (n_out, n_freq)
 
-        # Declare IRS² frequency dependent weights
-        self.α = [] # Complex valued, Fourier domaine
-        self.β = [] # Complex valued, Fourier domaine
+        # IRS² frequency dependent weights, computed from the sums after training
+        self.α = None # Complex valued, Fourier domain, (n_out, n_freq)
+        self.β = None # Complex valued, Fourier domain, (n_out, n_freq)
 
-        # Declare the IRS² apodizing filter
-        self.f = [] # Real valued, Fourier domaine
+        # IRS² apodizing filter
+        self.f = None # Real valued, Fourier domain, (n_freq,)
+
+    def _allocate_sums(self, xp):
+        """
+        Create the IRS² sums, filled with zeros, on the device of ``xp``. If they
+        already exist on another device, move them instead, keeping what has been
+        accumulated.
+        """
+        if self.N is None:
+            shape = (self.n_out, self.n_freq)
+            self.N = xp.zeros(shape, dtype=xp.float64)
+            self.R = xp.zeros((1, self.n_freq), dtype=xp.float64)
+            self.P = xp.zeros(shape, dtype=xp.float64)
+            self.X = xp.zeros(shape, dtype=xp.complex128)
+            self.Y = xp.zeros(shape, dtype=xp.complex128)
+            self.Z = xp.zeros(shape, dtype=xp.complex128)
+        elif rs.get_backend(self.N) is not xp:
+            for name in ("N", "R", "P", "X", "Y", "Z"):
+                setattr(self, name, xp.asarray(rs.to_cpu(getattr(self, name))))
 
     def co_add(self, data_cube):
 
@@ -63,6 +91,10 @@ class Train:
             self.r_mask = xp.asarray(self.r_mask, dtype=bool)
             self.s_tmask = xp.asarray(self.s_tmask, dtype=bool)
             self.r_tmask = xp.asarray(self.r_tmask, dtype=bool)
+
+        # Create the IRS² sums on the data's device (first call only)
+        if self.N is None or rs.get_backend(self.N) is not xp:
+            self._allocate_sums(xp)
 
         # Number of rows, needed later to find each sample's row neighbors
         ny = data_cube.shape[1]
