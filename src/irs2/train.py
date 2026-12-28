@@ -45,6 +45,9 @@ class Train:
         α = (SA − f² SR·RA / RR) / D
         β = f (SR·AA − SA·RA*) / (RR·D)
 
+    With ``apodize_alpha=True``, α is also multiplied by ``f``, for systems whose
+    reference amplifier is built from the interleaved reference pixels.
+
     Equation numbers refer to Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003.
 
     Notes
@@ -54,8 +57,8 @@ class Train:
     LLC, assisted by AI (Claude and Gemini).
     """
 
-    def __init__(self, n_sutr, n_out, pixel_freq, s_mask, r_mask, s_tmask, r_tmask,
-                 fill_window=20.0, verbose=True):
+    def __init__(self, n_sutr, n_out, pixel_freq, f_cut, f_width, s_mask, r_mask,
+                 s_tmask, r_tmask, fill_window=20.0, apodize_alpha=False, verbose=True):
 
         self.nz = n_sutr       # Number of frames sampling up-the-ramp
         self.n_out = n_out     # Number of HxRG outputs.
@@ -119,12 +122,22 @@ class Train:
         self.α = None # Complex valued, Fourier domain, (n_out, n_freq)
         self.β = None # Complex valued, Fourier domain, (n_out, n_freq)
 
-        # IRS² apodizing filter for the interleaved reference pixels (Eqs. 13-14):
-        # one real value per frequency of the real FFT, used by solve. Default: 1 at
-        # every frequency except zero frequency, which gets zero weight. Replace it
-        # (keeping the shape) before calling solve to use a different filter.
-        self.f = np.ones(self.n_freq)
+        # IRS² apodizing filter (Eqs. 13-14): one real value per frequency of the
+        # real FFT, used by solve. A raised-cosine low-pass centered on f_cut with a
+        # transition band f_width wide (both in Hz, required, with no defaults,
+        # because the right values depend on the clocking pattern: keep the filter
+        # at zero above the reference pixels' Nyquist frequency). Zero frequency gets
+        # zero weight. Replace self.f (keeping the shape) to experiment.
+        self.f_cut = float(f_cut)
+        self.f_width = float(f_width)
+        self.f = rs.lowpass_cosine(self.freq, self.f_cut, self.f_width)
         self.f[0] = 0.0
+
+        # Apply the filter to α too. Off by default, as in the paper, for systems
+        # with a real reference output sampled at every pixel time. Turn it on when
+        # the reference amplifier is built from the interleaved reference pixels,
+        # which then limit its bandwidth just as they limit β's.
+        self.apodize_alpha = bool(apodize_alpha)
 
     def _allocate_sums(self, xp):
         """
@@ -283,17 +296,22 @@ class Train:
 
         Notes
         -----
-        1) ``self.f`` is a real array with one value per frequency of the real FFT.
-           By default it is 1 everywhere except zero frequency, where it is 0.
-           ``f = 1`` gives Eqs. 11-12, the weights without a filter; where
-           ``f = 0``, the interleaved reference pixels are not used, so β = 0 and
-           α = SA / AA. It is moved to the sums' device when solving.
-        2) The weights are solved in double precision, then stored as complex64 to
+        1) ``self.f`` is a real array with one value per frequency of the real FFT,
+           built in ``__init__`` from ``f_cut`` and ``f_width`` with
+           ``rstools.lowpass_cosine``, and 0 at zero frequency. ``f = 1`` gives
+           Eqs. 11-12, the weights without a filter; where ``f = 0``, the
+           interleaved reference pixels are not used, so β = 0 and α = SA / AA. It is
+           moved to the sums' device when solving.
+        2) With ``apodize_alpha=True``, α is then multiplied by ``f`` too, so both
+           weights roll off together and the correction is zero wherever ``f`` is.
+           Use this when the reference amplifier is built from the interleaved
+           reference pixels.
+        3) The weights are solved in double precision, then stored as complex64 to
            match the float32 data they will be applied to.
-        3) At frequencies with no reference-pixel power (RR = 0) or where the
+        4) At frequencies with no reference-pixel power (RR = 0) or where the
            denominator D vanishes, the system has no solution; α and β are set to 0
            there rather than to NaN or infinity.
-        4) IRS² algorithm: Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003.
+        5) IRS² algorithm: Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003.
            GPU implementation by Bernard J. Rauscher, Principal Scientist, Rauscher
            Scientific LLC, assisted by AI (Claude and Gemini).
         """
@@ -318,6 +336,9 @@ class Train:
 
         α = (self.SA - f2 * self.SR * self.RA / RR) / D                    # Eq. 13
         β = f * (self.SR * self.AA - self.SA * self.RA.conj()) / (RR * D)  # Eq. 14
+
+        if self.apodize_alpha:
+            α = f * α  # same filter as β: no correction above the cutoff
 
         self.α = xp.where(ok, α, 0).astype(xp.complex64)
         self.β = xp.where(ok, β, 0).astype(xp.complex64)
