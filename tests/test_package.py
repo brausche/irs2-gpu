@@ -35,3 +35,9 @@ def test_force_cpu_env_var():
         env=env, capture_output=True, text=True, check=True,
     )
     assert out.stdout.split() == ["False", "True"]
+
+
+def test_lowpass_cosine_reexported():
+    import rstools
+    assert irs2.lowpass_cosine is rstools.lowpass_cosine
+    assert "lowpass_cosine" in irs2.__all__
