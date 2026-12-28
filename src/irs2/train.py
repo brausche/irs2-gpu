@@ -101,8 +101,12 @@ class Train:
         self.α = None # Complex valued, Fourier domain, (n_out, n_freq)
         self.β = None # Complex valued, Fourier domain, (n_out, n_freq)
 
-        # IRS² apodizing filter
-        self.f = None # Real valued, Fourier domain, (n_freq,)
+        # IRS² apodizing filter for the interleaved reference pixels (Eqs. 13-14):
+        # one real value per frequency of the real FFT, used by solve. Default: 1 at
+        # every frequency except zero frequency, which gets zero weight. Replace it
+        # (keeping the shape) before calling solve to use a different filter.
+        self.f = np.ones(self.n_freq)
+        self.f[0] = 0.0
 
     def _allocate_sums(self, xp):
         """
@@ -218,6 +222,77 @@ class Train:
             self.SA += s[i] * a_conj                # Σ s a*  (Y, Eq. 9)
             self.RA += r[i] * a_conj                # Σ r a*  (Z, Eq. 10)
         self.n_frames += s.shape[0]
+
+    def solve(self):
+        """
+        Compute the IRS² frequency dependent weights α and β from the sums.
+
+        Uses Eqs. 13-14 of the IRS² paper, in this implementation's notation (see
+        the class docstring), with the apodizing filter ``self.f``::
+
+            D = AA − f² RA·RA* / RR
+            α = (SA − f² SR·RA / RR) / D
+            β = f (SR·AA − SA·RA*) / (RR·D)
+
+        Call after ``co_add`` has accumulated the training frames. Can be called
+        again, for example after changing ``self.f``, and more frames can be added
+        with ``co_add`` before solving again.
+
+        Returns
+        -------
+        α, β : ndarray
+            Complex weights for the reference amplifier and the interleaved
+            reference pixels, shape ``(n_out, n_freq)``, complex64, on the same
+            device as the sums. Also stored as ``self.α`` and ``self.β``.
+
+        Raises
+        ------
+        RuntimeError
+            If no frames have been accumulated yet.
+        ValueError
+            If ``self.f`` does not have shape ``(n_freq,)``.
+
+        Notes
+        -----
+        1) ``self.f`` is a real array with one value per frequency of the real FFT.
+           By default it is 1 everywhere except zero frequency, where it is 0.
+           ``f = 1`` gives Eqs. 11-12, the weights without a filter; where
+           ``f = 0``, the interleaved reference pixels are not used, so β = 0 and
+           α = SA / AA. It is moved to the sums' device when solving.
+        2) The weights are solved in double precision, then stored as complex64 to
+           match the float32 data they will be applied to.
+        3) At frequencies with no reference-pixel power (RR = 0) or where the
+           denominator D vanishes, the system has no solution; α and β are set to 0
+           there rather than to NaN or infinity.
+        4) IRS² algorithm: Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003.
+           GPU implementation by Bernard J. Rauscher, Principal Scientist, Rauscher
+           Scientific LLC, assisted by AI (Claude and Gemini).
+        """
+        if self.n_frames == 0:
+            raise RuntimeError("No frames accumulated: call co_add before solve.")
+
+        xp = rs.get_backend(self.SS)
+        if self.f.shape != (self.n_freq,):
+            raise ValueError(f"self.f must have shape ({self.n_freq},), "
+                             f"got {self.f.shape}.")
+        self.f = xp.asarray(self.f, dtype=xp.float64)  # on the sums' device
+        f = self.f
+        f2 = f * f
+
+        # Frequencies where the system can be solved
+        has_r = self.RR > 0
+        RR = xp.where(has_r, self.RR, 1.0)            # avoid dividing by zero
+        RA2 = self.RA.real**2 + self.RA.imag**2         # RA·RA*, real
+        D = self.AA - f2 * RA2 / RR                      # common denominator, real
+        ok = has_r & (D > 1e-12 * self.AA)
+        D = xp.where(ok, D, 1.0)
+
+        α = (self.SA - f2 * self.SR * self.RA / RR) / D                    # Eq. 13
+        β = f * (self.SR * self.AA - self.SA * self.RA.conj()) / (RR * D)  # Eq. 14
+
+        self.α = xp.where(ok, α, 0).astype(xp.complex64)
+        self.β = xp.where(ok, β, 0).astype(xp.complex64)
+        return self.α, self.β
 
 
 def _rfft(x, xp):
