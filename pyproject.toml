@@ -3,7 +3,7 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rauscher-scientific-irs2"
+name = "irs2-gpu"
 dynamic = ["version"] # Don't change. Edit __init__.py.
 description = "High-performance Improved Reference Sampling and Subtraction (IRS²) core functions for HxRG detectors"
 readme = "README.md"
@@ -35,10 +35,10 @@ test = ["pytest>=7"]
 
 [project.urls]
 "Homepage" = "https://rauscherscientific.com"
-"Source" = "https://github.com/brausche/rauscher-scientific-irs2"
+"Source" = "https://github.com/brausche/irs2-gpu"
 
 [tool.setuptools.dynamic]
-version = {attr = "irs2.__version__"}
+version = {attr = "irs2_gpu.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

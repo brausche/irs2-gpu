@@ -7,8 +7,8 @@ moved to the GPU with ``to_gpu``, then compare with float32-appropriate toleranc
 import numpy as np
 import pytest
 
-import irs2
-from irs2 import to_cpu, to_gpu
+import irs2_gpu as irs2
+from irs2_gpu import to_cpu, to_gpu
 
 from conftest import requires_gpu
 

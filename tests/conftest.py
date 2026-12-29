@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-import irs2
+import irs2_gpu as irs2
 
 BACKENDS = [pytest.param("numpy", id="cpu")]
 if irs2.HAS_GPU:

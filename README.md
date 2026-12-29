@@ -1,17 +1,16 @@
-# rauscher-scientific-irs2
+# irs2-gpu
 
 **Bernard J. Rauscher**
 *Rauscher Scientific LLC*
 
-High-performance Improved Reference Sampling and Subtraction (IRS²) core functions.
+A fast GPU implementation of Improved Reference Sampling and Subtraction (IRS²).
 
 ## Overview
 
-`irs2` is a GPU implementation of Improved Reference Sampling and Subtraction
-(IRS², pronounced "IRS-square") for Teledyne HxRG near-infrared detectors. IRS² uses
-the reference pixels and reference output optimally, in a least-squares sense, to
-remove correlated read noise. The algorithm is the one used in the JWST NIRSpec
-pipeline and is described in:
+`irs2_gpu` is an independent GPU implementation of Improved Reference Sampling and
+Subtraction (IRS², pronounced "IRS-square") for Teledyne HxRG near-infrared detectors.
+IRS² uses the reference pixels and reference output optimally, in a least-squares
+sense, to remove correlated read noise. It is described in:
 
 > Rauscher, Bernard J., Richard G. Arendt, D. J. Fixsen, et al. "Improved Reference
 > Sampling and Subtraction: A Technique for Reducing the Read Noise of Near-Infrared
@@ -20,6 +19,12 @@ pipeline and is described in:
 
 If you use this software, please cite that paper. Throughout the software, we occasionally
 refer to this publication as the "IRS²" paper and similar.
+
+The reference implementation of IRS² is the refpix step of the JWST Science
+Calibration Pipeline, used for NIRSpec. This package is not part of, affiliated with,
+or a replacement for that pipeline. It is provided as is, under the MIT License,
+without any commitment to support or maintenance. For help adapting IRS² to your
+detector system, contact Rauscher Scientific LLC (https://rauscherscientific.com).
 
 ## History and contributions
 
@@ -36,8 +41,8 @@ Rauscher Scientific LLC.
 ## Installation
 
 ```bash
-git clone https://github.com/brausche/rauscher-scientific-irs2.git
-cd rauscher-scientific-irs2
+git clone https://github.com/brausche/irs2-gpu.git
+cd irs2-gpu
 pip install -e .                 # CPU only
 pip install -e ".[gpu-cuda12]"   # with GPU support, CUDA 12
 pip install -e ".[gpu-cuda13]"   # with GPU support, CUDA 13
@@ -61,8 +66,8 @@ pip install -e . --no-deps
 ## GPU / CPU convention
 
 Every function runs on the device that holds its input: CuPy arrays are processed on
-the GPU, NumPy arrays on the CPU. Move data with `irs2.to_gpu` and `irs2.to_cpu`;
-`irs2.HAS_GPU` reports whether a GPU was found. These helpers come from
+the GPU, NumPy arrays on the CPU. Move data with `irs2_gpu.to_gpu` and `irs2_gpu.to_cpu`;
+`irs2_gpu.HAS_GPU` reports whether a GPU was found. These helpers come from
 rauscher-scientific-tools.
 
 Set `RSTOOLS_FORCE_CPU=1` before importing to disable the GPU even when one is

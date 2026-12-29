@@ -1,5 +1,5 @@
 """
-irs2: High-performance Improved Reference Sampling and Subtraction (IRS²) for
+irs2_gpu: High-performance Improved Reference Sampling and Subtraction (IRS²) for
 Teledyne HxRG near-infrared detectors.
 Developed by Bernard J. Rauscher, Rauscher Scientific LLC.
 
@@ -18,7 +18,7 @@ from rstools import (FORCE_CPU, HAS_GPU, get_backend, get_ndimage, is_gpu_array,
 from .time_grid import to_time_grid
 from .train import Train
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     # Core Algorithms

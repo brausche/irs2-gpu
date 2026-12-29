@@ -1,9 +1,9 @@
-"""Tests of irs2.Train. Each runs on the CPU, and also on the GPU when one is available."""
+"""Tests of irs2_gpu.Train. Each runs on the CPU, and also on the GPU when one is available."""
 
 import numpy as np
 import pytest
 
-import irs2
+import irs2_gpu as irs2
 
 PIXEL_FREQ = 100e3  # Hz; any positive value works for these tests
 F_CUT, F_WIDTH = 10e3, 2e3  # Hz; filter for these tests
@@ -79,7 +79,7 @@ def test_irs2_sums_accumulate(setup, xp):
 
 def test_irs2_sums_match_definitions(xp, rng):
     """SS, AA, RR, SR, SA, RA equal Eqs. 5-10 computed directly from the time series."""
-    import irs2.train as tr
+    import irs2_gpu.train as tr
     nz, n_out, ny = 3, 4, 6
     masks = make_masks(ny)
     wout = masks[0].size // ny
