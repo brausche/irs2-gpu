@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from irs2 import to_cpu, to_time_grid
+from irs2_gpu import to_cpu, to_time_grid
 
 
 def test_places_samples_in_order(xp):

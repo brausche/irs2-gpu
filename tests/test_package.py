@@ -7,8 +7,8 @@ import sys
 
 import numpy as np
 
-import irs2
-from irs2 import to_cpu
+import irs2_gpu as irs2
+from irs2_gpu import to_cpu
 
 
 def test_all_exports_exist():
@@ -18,7 +18,7 @@ def test_all_exports_exist():
 
 def test_star_import():
     namespace = {}
-    exec("from irs2 import *", namespace)
+    exec("from irs2_gpu import *", namespace)
     assert "get_backend" in namespace
 
 
@@ -31,7 +31,7 @@ def test_backend_follows_input(xp):
 def test_force_cpu_env_var():
     env = dict(os.environ, RSTOOLS_FORCE_CPU="1")
     out = subprocess.run(
-        [sys.executable, "-c", "import irs2; print(irs2.HAS_GPU, irs2.FORCE_CPU)"],
+        [sys.executable, "-c", "import irs2_gpu as irs2; print(irs2.HAS_GPU, irs2.FORCE_CPU)"],
         env=env, capture_output=True, text=True, check=True,
     )
     assert out.stdout.split() == ["False", "True"]

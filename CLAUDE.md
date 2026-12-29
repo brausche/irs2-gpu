@@ -1,11 +1,16 @@
-# rauscher-scientific-irs2 (irs2)
+# irs2-gpu (irs2_gpu)
 
-GPU implementation of Improved Reference Sampling and Subtraction (IRS²) for Teledyne
-HxRG detectors, as described in Rauscher, Arendt, Fixsen, et al. 2017, PASP, 129, 105003
-(https://doi.org/10.1088/1538-3873/aa83fd). The algorithm is the same as in the JWST
-NIRSpec pipeline. Package source is in `src/irs2/`, tests in `tests/`.
+An independent GPU implementation of Improved Reference Sampling and Subtraction (IRS²)
+for Teledyne HxRG detectors, as described in Rauscher, Arendt, Fixsen, et al. 2017, PASP,
+129, 105003 (https://doi.org/10.1088/1538-3873/aa83fd). Package source is in
+`src/irs2_gpu/`, tests in `tests/`. Import it as `import irs2_gpu` (or
+`import irs2_gpu as irs2`).
 
 MIT licensed and public. Rauscher Scientific LLC keeps ownership.
+
+The reference implementation of IRS² is the refpix step of the JWST Science Calibration
+Pipeline. Never describe this package as the reference implementation, as part of the
+JWST pipeline, or as maintained or supported: it is provided as is, and the README says so.
 
 ## Package dependencies
 
@@ -15,9 +20,9 @@ Rauscher Scientific packages are layered:
    general HxRG tools and the GPU/CPU backend. Reuse its functions (`mad`, `rmean`,
    `rowcor`, `Legendre`, `to_timeseries`, `xslice`, robust filters, ...) instead of
    reimplementing them.
-2. **rauscher-scientific-irs2** (this package): the core IRS² algorithm, general to any
+2. **irs2-gpu** (this package): the core IRS² algorithm, general to any
    HxRG system and clocking pattern.
-3. Instrument-specific packages (e.g. rauscher-scientific-lazuli-irs2) build on this one.
+3. Instrument-specific packages build on this one.
 
 Put code at the lowest layer where it is general: HxRG tools that are not IRS²-specific
 belong in rstools. Nothing specific to one instrument or client belongs here: no
@@ -35,9 +40,9 @@ limits) when publishing to PyPI, which does not accept GitHub dependencies.
 
 ## Adding methods
 
-- Group related functions in a module, e.g. `src/irs2/weights.py`. Each module
+- Group related functions in a module, e.g. `src/irs2_gpu/weights.py`. Each module
   imports what it needs directly (`from rstools import get_backend, mad`), never from
-  `irs2`'s own `__init__.py`, to avoid circular imports.
+  `irs2_gpu`'s own `__init__.py`, to avoid circular imports.
 - Make a function public by importing it in `__init__.py`
   (`from .weights import fit_weights`) and adding its name to `__all__`.
 - When porting existing code, keep the author's variable names and the paper's
@@ -96,7 +101,7 @@ limits) when publishing to PyPI, which does not accept GitHub dependencies.
 - Where a function implements an equation from the paper, cite it in the docstring
   (e.g. "Eq. 5 of Rauscher et al. 2017").
 - New public functions are imported in `__init__.py` and listed in `__all__`.
-- The version lives only in `src/irs2/__init__.py` (`__version__`).
+- The version lives only in `src/irs2_gpu/__init__.py` (`__version__`).
 - Prefer adding a parameter with a deprecated alias over renaming a public argument
   outright.
 
